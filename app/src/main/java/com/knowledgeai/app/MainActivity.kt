@@ -28,6 +28,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private val voiceRequest = 101
     private val fileRequest = 102
     private val voicePermissionRequest = 103
+    private val notificationPermissionRequest = 104
     private val accent = 0xFF65D6AD.toInt()
     private val panel = 0xFF243247.toInt()
 
@@ -69,6 +70,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         setContentView(root)
         addMessage("KnowledgeAI", "வணக்கம்! நான் உங்கள் offline personal assistant.\nTry: time, date, calculate 25*4, note வாங்க பால், notes, remind 5m தண்ணீர் குடிக்க, apps, files, help")
         addMessage("System", "V2.0: Offline commands, saved notes, reminders, app launcher, file picker, voice input and spoken replies.")
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), notificationPermissionRequest)
+        }
     }
 
     private fun addQuickButton(parent: LinearLayout, label: String, action: () -> Unit) {
@@ -91,6 +95,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 if (note.isBlank()) "குறிப்பைச் சொல்லுங்கள்." else { saveNote(note); "குறிப்பு சேமிக்கப்பட்டது." }
             }
             q == "notes" || q.contains("குறிப்புகள்") -> notesText()
+            q == "clear notes" || q == "delete all notes" || q.contains("எல்லா குறிப்புகளையும் நீக்கு") -> { clearNotes(); "சேமித்த எல்லா குறிப்புகளும் நீக்கப்பட்டன." }
             q.startsWith("calculate ") || q.startsWith("கணக்கு ") || q.startsWith("calc ") ->
                 calculate(command.substringAfter(' ')) ?: "உதாரணம்: calculate 25*4"
             q.startsWith("remind ") || q.startsWith("நினைவூட்டு ") || q.startsWith("நினைவூட்ட ") -> createReminder(command)
@@ -108,6 +113,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 • calculate 25*4 – கணக்கிடு (+, -, *, /)
 • note வாங்க பால் – குறிப்பு சேமி
 • notes – சேமித்த குறிப்புகள்
+• clear notes – எல்லா குறிப்புகளையும் நீக்கு
 • remind 5m தண்ணீர் குடிக்க – 5 நிமிட நினைவூட்டல்
 • apps – செயலிகள் பட்டியல்
 • files – கோப்பு தேர்வு
@@ -121,6 +127,7 @@ App launch / file access உங்கள் தேர்வுக்குப்
         prefs.edit().putString("notes", list.toString()).apply()
     }
     private fun loadNotes(): JSONArray = try { JSONArray(prefs.getString("notes", "[]")) } catch (_: Exception) { JSONArray() }
+    private fun clearNotes() { prefs.edit().remove("notes").apply() }
     private fun notesText(): String {
         val list = loadNotes()
         if (list.length() == 0) return "சேமித்த குறிப்புகள் இல்லை."
@@ -151,6 +158,7 @@ App launch / file access உங்கள் தேர்வுக்குப்
         val amount = match.groupValues[1].toLongOrNull() ?: return "நேரம் சரியாக இல்லை."
         val unit = match.groupValues[2].lowercase(Locale.ROOT)
         val message = match.groupValues[3].trim()
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return "Reminder notification அனுமதி இல்லை. Android Settings > Apps > KnowledgeAI > Notifications-ல் அனுமதிக்கவும்."
         val millis = if (unit.startsWith("h") || unit == "மணி") TimeUnit.HOURS.toMillis(amount) else TimeUnit.MINUTES.toMillis(amount)
         if (millis < 10000 || millis > TimeUnit.DAYS.toMillis(30)) return "நினைவூட்டல் 10 விநாடி முதல் 30 நாட்களுக்குள் இருக்க வேண்டும்."
         val id = (System.currentTimeMillis() % Int.MAX_VALUE).toInt()
@@ -229,8 +237,14 @@ App launch / file access உங்கள் தேர்வுக்குப்
                 val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                     if (it.moveToFirst()) it.getString(0) else "Selected file"
                 } ?: "Selected file"
-                addMessage("KnowledgeAI", "தேர்ந்தெடுத்த கோப்பு: $name\nAndroid file picker மூலம் தேர்வு செய்யப்பட்டது.")
                 try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+                val mime = contentResolver.getType(uri) ?: ""
+                if (mime.startsWith("text/") || name.endsWith(".txt", true) || name.endsWith(".csv", true) || name.endsWith(".md", true)) {
+                    val preview = try { contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText().take(12000) } ?: "கோப்பைப் படிக்க முடியவில்லை." } catch (_: Exception) { "இந்த கோப்பைத் திறக்க முடியவில்லை." }
+                    addMessage("KnowledgeAI", "கோப்பு: $name\n\n$preview")
+                } else {
+                    addMessage("KnowledgeAI", "தேர்ந்தெடுத்த கோப்பு: $name\nஇந்த பதிப்பில் text, TXT, CSV, MD கோப்புகளின் உள்ளடக்கத்தைப் படிக்க முடியும். மற்ற கோப்புகளைத் தேர்வு செய்யலாம்; அவற்றை இன்னும் பகுப்பாய்வு செய்ய முடியாது.")
+                }
             }
         }
     }
