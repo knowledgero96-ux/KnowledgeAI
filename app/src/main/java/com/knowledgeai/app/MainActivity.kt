@@ -17,6 +17,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import com.google.ai.edge.litertlm.*
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -31,6 +35,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private val notificationPermissionRequest = 104
     private val accent = 0xFF65D6AD.toInt()
     private val panel = 0xFF243247.toInt()
+    private val modelFile = File(filesDir, "Qwen3-0.6B.litertlm")
+    private val modelUrl = "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B.litertlm"
+    @Volatile private var localAiReady = false
+    @Volatile private var localAiBusy = false
+    private var localEngine: Engine? = null
+    private var localConversation: Conversation? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,6 +64,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         addQuickButton(shortcuts, "Files") { openFiles() }
         addQuickButton(shortcuts, "Notes") { showNotes() }
         addQuickButton(shortcuts, "Help") { showHelp() }
+        addQuickButton(shortcuts, "Get AI") { ensureAiModel() }
         root.addView(shortcuts)
         chat = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(3, 10, 3, 10) }
         root.addView(ScrollView(this).apply { addView(chat) }, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -69,9 +80,109 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         root.addView(actions)
         setContentView(root)
         addMessage("KnowledgeAI", "வணக்கம்! நான் உங்கள் offline personal assistant.\nTry: time, date, calculate 25*4, note வாங்க பால், notes, remind 5m தண்ணீர் குடிக்க, apps, files, help")
-        addMessage("System", "V2.0: Offline commands, saved notes, reminders, app launcher, file picker, voice input and spoken replies.")
+        addMessage("System", "V3.0: On-device AI. Tap Get AI once to download the 586 MB model; after download, chat runs offline.")
+        if (modelFile.exists() && modelFile.length() > 100_000_000L) initializeLocalAi()
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), notificationPermissionRequest)
+        }
+    }
+
+
+    private fun ensureAiModel() {
+        if (localAiReady) { Toast.makeText(this, "Offline AI தயாராக உள்ளது.", Toast.LENGTH_SHORT).show(); return }
+        if (modelFile.exists() && modelFile.length() > 100_000_000L) { initializeLocalAi(); return }
+        AlertDialog.Builder(this).setTitle("Download Offline AI")
+            .setMessage("Qwen3 0.6B model சுமார் 586 MB. ஒருமுறை Wi-Fi மூலம் download செய்தால் பின்னர் internet இல்லாமலும் text AI chat பயன்படுத்தலாம். குறைந்தது 1.5 GB free storage வைத்திருங்கள்.")
+            .setPositiveButton("Download") { _, _ -> downloadLocalModel() }
+            .setNegativeButton("Cancel", null).show()
+    }
+    private fun downloadLocalModel() {
+        addMessage("System", "586 MB AI model download தொடங்கியது. App-ஐ திறந்தே வைத்திருக்கவும்; முடிந்ததும் offline AI தானாகத் தொடங்கும்.")
+        Thread {
+            val part = File(filesDir, "Qwen3-0.6B.litertlm.part")
+            try {
+                val connection = (URL(modelUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 30000; readTimeout = 60000; instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "KnowledgeAI-Android")
+                }
+                connection.connect()
+                if (connection.responseCode !in 200..299) throw Exception("HTTP \${connection.responseCode}")
+                val total = connection.contentLengthLong
+                connection.inputStream.use { source ->
+                    part.outputStream().buffered().use { target ->
+                        val buffer = ByteArray(1024 * 1024)
+                        var count: Int
+                        var done = 0L
+                        var lastPercent = -1
+                        while (source.read(buffer).also { count = it } != -1) {
+                            target.write(buffer, 0, count); done += count
+                            if (total > 0) {
+                                val percent = (done * 100 / total).toInt()
+                                if (percent >= lastPercent + 10) {
+                                    lastPercent = percent
+                                    runOnUiThread { addMessage("System", "AI model download: \${percent}%") }
+                                }
+                            }
+                        }
+                    }
+                }
+                connection.disconnect()
+                if (!part.renameTo(modelFile)) throw Exception("Model file save failed")
+                runOnUiThread { addMessage("System", "Download முடிந்தது. Offline AI initialize ஆகிறது...") }
+                initializeLocalAi()
+            } catch (e: Exception) {
+                part.delete()
+                runOnUiThread { addMessage("System", "AI download error: \${e.message}") }
+            }
+        }.start()
+    }
+    private fun initializeLocalAi() {
+        if (localAiReady) return
+        addMessage("System", "On-device AI model load ஆகிறது. முதல் முறை சில நேரம் ஆகலாம்...")
+        Thread {
+            try {
+                val engine = Engine(EngineConfig(modelPath = modelFile.absolutePath, backend = Backend.CPU(), cacheDir = cacheDir.absolutePath))
+                engine.initialize()
+                val conversation = engine.createConversation(
+                    ConversationConfig(systemInstruction = Contents.of("You are KnowledgeAI, a helpful personal assistant. Reply clearly and naturally. The user may write in Tamil or English. Prefer Tamil when the user uses Tamil. Be honest when unsure."))
+                )
+                localEngine = engine
+                localConversation = conversation
+                localAiReady = true
+                runOnUiThread { addMessage("System", "OFFLINE AI READY! இப்போது பொதுவான கேள்விகளைக் கேட்கலாம்.") }
+            } catch (e: Exception) {
+                runOnUiThread { addMessage("System", "AI model load ஆகவில்லை: \${e.message}") }
+            }
+        }.start()
+    }
+    private fun askLocalAi(prompt: String) {
+        val conversation = localConversation
+        if (conversation == null || localAiBusy) {
+            addMessage("KnowledgeAI", if (localAiBusy) "ஒரு பதில் உருவாகிறது. காத்திருக்கவும்." else "Offline AI இன்னும் தயாராகவில்லை.")
+            return
+        }
+        localAiBusy = true
+        addMessage("KnowledgeAI", "யோசிக்கிறேன்...")
+        val output = StringBuilder()
+        try {
+            conversation.sendMessageAsync(prompt, object : MessageCallback {
+                override fun onMessage(message: Message) { output.append(message.text) }
+                override fun onDone() {
+                    localAiBusy = false
+                    val answer = output.toString().trim().ifBlank { "பதில் கிடைக்கவில்லை. மீண்டும் முயற்சிக்கவும்." }
+                    runOnUiThread {
+                        addMessage("KnowledgeAI", answer)
+                        if (::tts.isInitialized) tts.speak(answer, TextToSpeech.QUEUE_FLUSH, null, "local_ai_reply")
+                    }
+                }
+                override fun onError(throwable: Throwable) {
+                    localAiBusy = false
+                    runOnUiThread { addMessage("KnowledgeAI", "AI error: \${throwable.message}") }
+                }
+            })
+        } catch (e: Exception) {
+            localAiBusy = false
+            addMessage("KnowledgeAI", "AI error: \${e.message}")
         }
     }
 
@@ -103,7 +214,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             q == "files" || q.contains("கோப்பு") -> { openFiles(); "கோப்பு தேர்வு திறக்கப்பட்டது." }
             q.contains("வணக்கம்") || q.contains("hello") -> "வணக்கம்! என்ன செய்ய வேண்டும்?"
             q.contains("battery") || q.contains("பேட்டரி") -> batteryInfo()
-            else -> "இந்த கட்டளை offline V2.0-ல் இல்லை. 'help' என்று அனுப்பினால் கட்டளைகளைப் பார்க்கலாம். இணைய AI இன்னும் இணைக்கப்படவில்லை."
+            else -> {
+                if (localAiReady) { askLocalAi(command); return }
+                "பொது கேள்விகளுக்கான Offline AI தயாராகவில்லை. 'Get AI' பொத்தானை அழுத்தி சுமார் 586 MB model-ஐ ஒருமுறை download செய்யுங்கள். அதன் பிறகு AI internet இல்லாமலும் இயங்கும்."
+            }
         }
         addMessage("KnowledgeAI", answer)
         if (::tts.isInitialized) tts.speak(answer, TextToSpeech.QUEUE_FLUSH, null, "knowledge_reply")
@@ -119,6 +233,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 • files – கோப்பு தேர்வு
 • battery – பேட்டரி நிலை
 • Voice – குரல் கட்டளை
+• Get AI – 586 MB local AI model-ஐ ஒருமுறை download செய்து offline chat இயக்கவும்
 
 App launch / file access உங்கள் தேர்வுக்குப் பிறகே நடக்கும். Sensitive actions தானாக செய்யப்படாது."""
     private fun saveNote(note: String) {
@@ -258,7 +373,12 @@ App launch / file access உங்கள் தேர்வுக்குப்
         params.setMargins(0, 5, 0, 5); chat.addView(view, params)
     }
     override fun onInit(status: Int) { if (status == TextToSpeech.SUCCESS) tts.language = Locale("ta", "IN") }
-    override fun onDestroy() { if (::tts.isInitialized) { tts.stop(); tts.shutdown() }; super.onDestroy() }
+    override fun onDestroy() {
+        try { localConversation?.close() } catch (_: Exception) {}
+        try { localEngine?.close() } catch (_: Exception) {}
+        if (::tts.isInitialized) { tts.stop(); tts.shutdown() }
+        super.onDestroy()
+    }
 }
 
 class ReminderReceiver : BroadcastReceiver() {
