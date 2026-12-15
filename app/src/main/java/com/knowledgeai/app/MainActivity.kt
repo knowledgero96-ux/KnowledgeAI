@@ -1,10 +1,13 @@
 package com.knowledgeai.app
 
 import android.Manifest
-import android.app.Activity
-import android.content.Intent
+import android.app.*
+import android.content.*
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
@@ -13,108 +16,192 @@ import android.widget.*
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import org.json.JSONArray
+import org.json.JSONObject
 
 class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var chat: LinearLayout
     private lateinit var input: EditText
     private lateinit var tts: TextToSpeech
-    private val prefs by lazy { getSharedPreferences("knowledge_ai", MODE_PRIVATE) }
+    private val prefs by lazy { getSharedPreferences("knowledge_ai_v2", MODE_PRIVATE) }
     private val voiceRequest = 101
-    private val audioPermissionRequest = 102
+    private val fileRequest = 102
+    private val voicePermissionRequest = 103
+    private val accent = 0xFF65D6AD.toInt()
+    private val panel = 0xFF243247.toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         tts = TextToSpeech(this, this)
+        createNotificationChannel()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(22, 26, 22, 18)
+            setPadding(18, 20, 18, 14)
             setBackgroundColor(0xFF101827.toInt())
         }
         root.addView(TextView(this).apply {
-            text = "KNOWLEDGE AI"
-            textSize = 25f
-            gravity = Gravity.CENTER
-            setTextColor(0xFF65D6AD.toInt())
+            text = "KNOWLEDGE AI"; textSize = 26f; gravity = Gravity.CENTER
+            setTextColor(accent); setPadding(0, 4, 0, 2)
         })
         root.addView(TextView(this).apply {
-            text = "PERSONAL ASSISTANT • VERSION 1.0"
-            textSize = 11f
-            gravity = Gravity.CENTER
-            setTextColor(0xFF9AA9BD.toInt())
+            text = "PERSONAL ASSISTANT  •  VERSION 2.0"; textSize = 11f
+            gravity = Gravity.CENTER; setTextColor(0xFF9AA9BD.toInt())
         })
-        chat = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(4, 12, 4, 12) }
-        val scroll = ScrollView(this).apply { addView(chat) }
+        val shortcuts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        addQuickButton(shortcuts, "Apps") { showApps() }
+        addQuickButton(shortcuts, "Files") { openFiles() }
+        addQuickButton(shortcuts, "Notes") { showNotes() }
+        addQuickButton(shortcuts, "Help") { showHelp() }
+        root.addView(shortcuts)
+        chat = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(3, 10, 3, 10) }
+        root.addView(ScrollView(this).apply { addView(chat) }, LinearLayout.LayoutParams(-1, 0, 1f))
         input = EditText(this).apply {
-            hint = "உங்கள் கட்டளையை எழுதுங்கள்..."
-            setTextColor(-1)
-            setHintTextColor(0xFF9AA9BD.toInt())
-            setBackgroundColor(0xFF243247.toInt())
-            setPadding(14, 10, 14, 10)
+            hint = "கட்டளையை எழுதுங்கள்..."; setTextColor(-1)
+            setHintTextColor(0xFF9AA9BD.toInt()); setBackgroundColor(panel)
+            setPadding(14, 10, 14, 10); maxLines = 3
         }
-        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        actions.addView(Button(this).apply { text = "Send"; setOnClickListener { submitText() } },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        actions.addView(Button(this).apply { text = "🎙 Voice"; setOnClickListener { startVoice() } },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(input)
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        addQuickButton(actions, "Send") { submitText() }
+        addQuickButton(actions, "🎙 Voice") { startVoice() }
         root.addView(actions)
         setContentView(root)
-        addMessage("KnowledgeAI", "வணக்கம்! Text அல்லது Voice கட்டளை கொடுக்கலாம்.\nTry: time, date, calculate 25*4, note வாங்க பால்")
+        addMessage("KnowledgeAI", "வணக்கம்! நான் உங்கள் offline personal assistant.\nTry: time, date, calculate 25*4, note வாங்க பால், notes, remind 5m தண்ணீர் குடிக்க, apps, files, help")
+        addMessage("System", "V2.0: Offline commands, saved notes, reminders, app launcher, file picker, voice input and spoken replies.")
     }
 
+    private fun addQuickButton(parent: LinearLayout, label: String, action: () -> Unit) {
+        parent.addView(Button(this).apply { text = label; textSize = 12f; setOnClickListener { action() } },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+    }
     private fun submitText() {
-        val text = input.text.toString().trim()
-        if (text.isEmpty()) return
-        input.text.clear()
-        addMessage("நீங்கள்", text)
-        respond(text)
+        val command = input.text.toString().trim()
+        if (command.isEmpty()) return
+        input.text.clear(); addMessage("நீங்கள்", command); respond(command)
     }
-
     private fun respond(command: String) {
         val q = command.lowercase(Locale.ROOT).trim()
         val answer = when {
-            q.contains("time") || q.contains("நேரம்") ->
-                "இப்போது நேரம் " + SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
-            q.contains("date") || q.contains("தேதி") ->
-                "இன்றைய தேதி " + SimpleDateFormat("dd-MM-yyyy", Locale.getDefault()).format(Date())
-            q.startsWith("note ") || q.startsWith("குறிப்பு ") -> {
-                prefs.edit().putString("last_note", command.substringAfter(' ')).apply()
-                "குறிப்பு மொபைலில் சேமிக்கப்பட்டது."
+            q == "help" || q == "உதவி" || q == "commands" -> helpText()
+            q == "time" || q.contains("நேரம்") -> "இப்போது நேரம் " + SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
+            q == "date" || q.contains("தேதி") -> "இன்றைய தேதி " + SimpleDateFormat("dd-MM-yyyy", Locale.getDefault()).format(Date())
+            q.startsWith("note ") || q.startsWith("குறிப்பு ") || q.startsWith("save note ") -> {
+                val note = command.substringAfter(' ').trim()
+                if (note.isBlank()) "குறிப்பைச் சொல்லுங்கள்." else { saveNote(note); "குறிப்பு சேமிக்கப்பட்டது." }
             }
-            q == "notes" || q.contains("குறிப்புகள்") ->
-                "சேமித்த குறிப்பு: " + (prefs.getString("last_note", "குறிப்புகள் இல்லை") ?: "குறிப்புகள் இல்லை")
-            q.startsWith("calculate ") || q.startsWith("கணக்கு ") ->
+            q == "notes" || q.contains("குறிப்புகள்") -> notesText()
+            q.startsWith("calculate ") || q.startsWith("கணக்கு ") || q.startsWith("calc ") ->
                 calculate(command.substringAfter(' ')) ?: "உதாரணம்: calculate 25*4"
-            q.contains("வணக்கம்") || q.contains("hello") ->
-                "வணக்கம்! உங்களுக்கு என்ன உதவி வேண்டும்?"
-            else ->
-                "இந்த கட்டளை Offline V1.0-ல் இல்லை. time, date, calculate, note ஆகியவற்றை முயற்சி செய்யுங்கள். Online AI அடுத்த கட்டத்தில் சேர்க்கப்படும்."
+            q.startsWith("remind ") || q.startsWith("நினைவூட்டு ") || q.startsWith("நினைவூட்ட ") -> createReminder(command)
+            q == "apps" || q.contains("app list") || q.contains("செயலி") -> { showApps(); "செயலிகள் பட்டியல் திறக்கப்பட்டது." }
+            q == "files" || q.contains("கோப்பு") -> { openFiles(); "கோப்பு தேர்வு திறக்கப்பட்டது." }
+            q.contains("வணக்கம்") || q.contains("hello") -> "வணக்கம்! என்ன செய்ய வேண்டும்?"
+            q.contains("battery") || q.contains("பேட்டரி") -> batteryInfo()
+            else -> "இந்த கட்டளை offline V2.0-ல் இல்லை. 'help' என்று அனுப்பினால் கட்டளைகளைப் பார்க்கலாம். இணைய AI இன்னும் இணைக்கப்படவில்லை."
         }
         addMessage("KnowledgeAI", answer)
         if (::tts.isInitialized) tts.speak(answer, TextToSpeech.QUEUE_FLUSH, null, "knowledge_reply")
     }
+    private fun helpText() = """கட்டளைகள்:
+• time / date – நேரம், தேதி
+• calculate 25*4 – கணக்கிடு (+, -, *, /)
+• note வாங்க பால் – குறிப்பு சேமி
+• notes – சேமித்த குறிப்புகள்
+• remind 5m தண்ணீர் குடிக்க – 5 நிமிட நினைவூட்டல்
+• apps – செயலிகள் பட்டியல்
+• files – கோப்பு தேர்வு
+• battery – பேட்டரி நிலை
+• Voice – குரல் கட்டளை
 
+App launch / file access உங்கள் தேர்வுக்குப் பிறகே நடக்கும். Sensitive actions தானாக செய்யப்படாது."""
+    private fun saveNote(note: String) {
+        val list = loadNotes()
+        list.put(JSONObject().put("text", note).put("time", System.currentTimeMillis()))
+        prefs.edit().putString("notes", list.toString()).apply()
+    }
+    private fun loadNotes(): JSONArray = try { JSONArray(prefs.getString("notes", "[]")) } catch (_: Exception) { JSONArray() }
+    private fun notesText(): String {
+        val list = loadNotes()
+        if (list.length() == 0) return "சேமித்த குறிப்புகள் இல்லை."
+        return buildString { for (i in 0 until list.length()) append(i + 1).append(". ").append(list.optJSONObject(i)?.optString("text") ?: "").append("\n") }
+    }
+    private fun showNotes() {
+        val list = loadNotes()
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(18, 10, 18, 8) }
+        val dialog = AlertDialog.Builder(this).setTitle("Saved Notes").create()
+        if (list.length() == 0) box.addView(TextView(this).apply { text = "குறிப்புகள் இல்லை."; setTextColor(0xFF182334.toInt()) })
+        for (i in 0 until list.length()) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            row.addView(TextView(this).apply { text = list.optJSONObject(i)?.optString("text"); setTextColor(0xFF182334.toInt()) },
+                LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(Button(this).apply { text = "Delete"; setOnClickListener {
+                val updated = JSONArray(); for (j in 0 until list.length()) if (j != i) updated.put(list.get(j))
+                prefs.edit().putString("notes", updated.toString()).apply(); dialog.dismiss(); showNotes()
+            } })
+            box.addView(row)
+        }
+        dialog.setView(ScrollView(this).apply { addView(box) })
+        dialog.setButton(AlertDialog.BUTTON_POSITIVE, "Close") { _, _ -> }
+        dialog.show()
+    }
+    private fun createReminder(command: String): String {
+        val match = Regex("(?i)^(?:remind|நினைவூட்டு|நினைவூட்ட)\\s+(\\d+)\\s*(m|min|minutes|நிமிடம்|h|hr|hours|மணி)\\s+(.+)$").find(command)
+            ?: return "உதாரணம்: remind 5m தண்ணீர் குடிக்க அல்லது remind 2h ஓய்வு எடுக்க"
+        val amount = match.groupValues[1].toLongOrNull() ?: return "நேரம் சரியாக இல்லை."
+        val unit = match.groupValues[2].lowercase(Locale.ROOT)
+        val message = match.groupValues[3].trim()
+        val millis = if (unit.startsWith("h") || unit == "மணி") TimeUnit.HOURS.toMillis(amount) else TimeUnit.MINUTES.toMillis(amount)
+        if (millis < 10000 || millis > TimeUnit.DAYS.toMillis(30)) return "நினைவூட்டல் 10 விநாடி முதல் 30 நாட்களுக்குள் இருக்க வேண்டும்."
+        val id = (System.currentTimeMillis() % Int.MAX_VALUE).toInt()
+        val intent = Intent(this, ReminderReceiver::class.java).putExtra("message", message).putExtra("id", id)
+        val pending = PendingIntent.getBroadcast(this, id, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        (getSystemService(ALARM_SERVICE) as AlarmManager).setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + millis, pending)
+        return "நினைவூட்டல் அமைக்கப்பட்டது: $message"
+    }
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel("knowledge_reminders", "KnowledgeAI Reminders", NotificationManager.IMPORTANCE_HIGH)
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        }
+    }
+    private fun showApps() {
+        val intent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = packageManager.queryIntentActivities(intent, 0).filter { it.activityInfo.packageName != packageName }
+            .sortedBy { it.loadLabel(packageManager).toString().lowercase(Locale.ROOT) }
+        val labels = apps.map { it.loadLabel(packageManager).toString() }.toTypedArray()
+        if (apps.isEmpty()) { Toast.makeText(this, "Apps கிடைக்கவில்லை.", Toast.LENGTH_SHORT).show(); return }
+        AlertDialog.Builder(this).setTitle("Open an App").setItems(labels) { _, which ->
+            packageManager.getLaunchIntentForPackage(apps[which].activityInfo.packageName)?.let { startActivity(it) }
+        }.setNegativeButton("Close", null).show()
+    }
+    private fun openFiles() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*" }
+        try { startActivityForResult(intent, fileRequest) } catch (_: Exception) {
+            Toast.makeText(this, "File picker கிடைக்கவில்லை.", Toast.LENGTH_LONG).show()
+        }
+    }
+    private fun batteryInfo(): String {
+        val battery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = battery?.getIntExtra("level", -1) ?: -1
+        val scale = battery?.getIntExtra("scale", -1) ?: -1
+        return if (level >= 0 && scale > 0) "Battery: " + (level * 100 / scale) + "%" else "Battery தகவல் கிடைக்கவில்லை."
+    }
     private fun calculate(expression: String): String? {
         val m = Regex("^\\s*(-?\\d+(?:\\.\\d+)?)\\s*([+*/-])\\s*(-?\\d+(?:\\.\\d+)?)\\s*$").matchEntire(expression) ?: return null
-        val a = m.groupValues[1].toDouble()
-        val b = m.groupValues[3].toDouble()
+        val a = m.groupValues[1].toDouble(); val b = m.groupValues[3].toDouble()
         val result = when (m.groupValues[2]) {
-            "+" -> a + b
-            "-" -> a - b
-            "*" -> a * b
+            "+" -> a + b; "-" -> a - b; "*" -> a * b
             "/" -> if (b != 0.0) a / b else return "பூஜ்ஜியத்தால் வகுக்க முடியாது."
             else -> return null
         }
-        return "பதில்: " + result
+        return "பதில்: $result"
     }
-
     private fun startVoice() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), audioPermissionRequest)
-        } else launchVoice()
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), voicePermissionRequest)
+        else launchVoice()
     }
-
     private fun launchVoice() {
         try {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -123,44 +210,53 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 putExtra(RecognizerIntent.EXTRA_PROMPT, "கட்டளையைப் பேசுங்கள்")
             }
             startActivityForResult(intent, voiceRequest)
-        } catch (_: Exception) {
-            Toast.makeText(this, "Voice recognition service கிடைக்கவில்லை.", Toast.LENGTH_LONG).show()
-        }
+        } catch (_: Exception) { Toast.makeText(this, "Voice recognition service கிடைக்கவில்லை.", Toast.LENGTH_LONG).show() }
     }
-
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == audioPermissionRequest && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) launchVoice()
+        if (requestCode == voicePermissionRequest && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) launchVoice()
     }
-
     @Deprecated("Deprecated by Android; retained for compatibility")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == voiceRequest && resultCode == RESULT_OK) {
+        if (resultCode != RESULT_OK) return
+        if (requestCode == voiceRequest) {
             val spoken = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
             if (!spoken.isNullOrBlank()) { input.setText(spoken); submitText() }
+        } else if (requestCode == fileRequest) {
+            val uri: Uri? = data?.data
+            if (uri != null) {
+                val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                    if (it.moveToFirst()) it.getString(0) else "Selected file"
+                } ?: "Selected file"
+                addMessage("KnowledgeAI", "தேர்ந்தெடுத்த கோப்பு: $name\nAndroid file picker மூலம் தேர்வு செய்யப்பட்டது.")
+                try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+            }
         }
     }
-
+    private fun showHelp() { addMessage("KnowledgeAI", helpText()) }
     private fun addMessage(who: String, message: String) {
         val view = TextView(this).apply {
-            text = who + "\n" + message
-            textSize = 16f
-            setTextColor(0xFFF2F5FA.toInt())
-            setPadding(14, 12, 14, 12)
-            setBackgroundColor(if (who == "KnowledgeAI") 0xFF243247.toInt() else 0xFF174B43.toInt())
+            text = "$who\n$message"; textSize = 15f; setTextColor(0xFFF2F5FA.toInt())
+            setPadding(14, 12, 14, 12); setBackgroundColor(if (who == "KnowledgeAI") panel else 0xFF174B43.toInt())
         }
         val params = LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT)
-        params.setMargins(0, 6, 0, 6)
-        chat.addView(view, params)
+        params.setMargins(0, 5, 0, 5); chat.addView(view, params)
     }
+    override fun onInit(status: Int) { if (status == TextToSpeech.SUCCESS) tts.language = Locale("ta", "IN") }
+    override fun onDestroy() { if (::tts.isInitialized) { tts.stop(); tts.shutdown() }; super.onDestroy() }
+}
 
-    override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) tts.language = Locale("ta", "IN")
-    }
-
-    override fun onDestroy() {
-        if (::tts.isInitialized) { tts.stop(); tts.shutdown() }
-        super.onDestroy()
+class ReminderReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val message = intent.getStringExtra("message") ?: "உங்கள் நினைவூட்டல்"
+        val id = intent.getIntExtra("id", 1)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+            manager.createNotificationChannel(NotificationChannel("knowledge_reminders", "KnowledgeAI Reminders", NotificationManager.IMPORTANCE_HIGH))
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(context, "knowledge_reminders")
+            else Notification.Builder(context)
+        manager.notify(id, builder.setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("KnowledgeAI Reminder").setContentText(message).setAutoCancel(true).build())
     }
 }
