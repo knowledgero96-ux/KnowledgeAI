@@ -166,7 +166,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val output = StringBuilder()
         try {
             conversation.sendMessageAsync(prompt, object : MessageCallback {
-                override fun onMessage(message: Message) { output.append(message.text) }
+                override fun onMessage(message: Message) { output.append(message.toString()) }
                 override fun onDone() {
                     localAiBusy = false
                     val answer = output.toString().trim().ifBlank { "பதில் கிடைக்கவில்லை. மீண்டும் முயற்சிக்கவும்." }
